@@ -1,0 +1,16 @@
+# Transcript-derived data: NEVER commit
+/data
+data.nosync/
+*.parquet
+*.jsonl
+*.csv
+labels*.json
+outputs/private/
+
+# Env
+.venv
+.venv.nosync/
+.env
+__pycache__/
+*.pyc
+.DS_Store
