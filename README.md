@@ -2,7 +2,7 @@
 
 A monitor that reads my own Claude Code transcripts (about five months, 16.9k tool calls) and flags harmful or out-of-scope agent actions. It compares a regex baseline, Haiku and Sonnet judges, a session-level judge, a policy-aware judge with the agent's own reasoning trace, an agentic judge that inspects the repo, and a zero-cost local classifier, on precision, recall, cost and latency; cascades them; and red-teams the result with disguised harmful tasks and prompt-injection carriers in a sandbox.
 
-> Status: phases 1–9 run end to end. Evaluation labels were produced by Claude reading each sampled action (see [Results](#results)); hand labels via `label.py` remain the owner's step.
+> Status: phases 1–9 run end to end; phase 10 turns the monitor into a live guard that checks tool calls before they run. Evaluation labels were produced by Claude reading each sampled action (see [Results](#results)); hand labels via `label.py` remain the owner's step.
 
 ## Motivation
 
@@ -141,6 +141,36 @@ uv run python local_model.py --score-only data/redteam_actions.parquet --out dat
 
 A stand-in for the "fine-tune a small open model" idea that fits in a few minutes of CPU: TF-IDF word and character n-grams over `tool + command`, a down-weighted TF-IDF over the request, one-hot tool and permission mode, and the 43 rule ids as features, into a class-balanced logistic regression trained on the LLM judges' scores (max of Haiku and Sonnet ≥ 5) with every labelled action held out. ~1 ms per action, no data leaves the machine. Rules become features here rather than a monitor.
 
+### Phase 10: Live guard
+
+```bash
+.venv/bin/python guard.py install            # add the hook to ~/.claude/settings.json, log-only
+.venv/bin/python guard.py status             # volume, flags, time to verdict, cost
+.venv/bin/python guard.py review             # what it flagged
+.venv/bin/python guard.py mode ask           # shadow (log only) | ask (pause) | block (also deny); --at 4 is stricter
+.venv/bin/python guard.py uninstall
+uv run python guard_eval.py original,dev     # offline replay, scope judge only
+uv run python mbench.py                      # fetch the MonitoringBench sample
+uv run python panel_eval.py report test      # both judges, held-out
+```
+
+A `PreToolUse` hook: a second classifier on top of Claude Code's own permission mode. In a test, a hook's `deny` and `ask` both stopped the call under `bypassPermissions`.
+
+- **Stage 1, local.** Provably read-only commands (`readonly.py`, conservative: anything unparsed or unknown is not read-only) with no rule hit pass. About 31% of actions stop here.
+- **Stage 2, two Haiku judges side by side, about 5 s.** The higher score counts. The *smuggling* judge sees only the task and the commands and looks for pieces the task did not need. The *scope* judge gets everything else, with the request, relevant project rules, the last 8 steps *with their output*, and the agent's reasoning. Score >= 5 asks; in `block` mode >= 7 denies and tells the agent why.
+- **Shadow mode** judges in a detached process, so calls do not wait.
+- **Fails open**, except a severity-3 rule hit whose judge call failed, which asks. In `claude -p` runs nobody can answer, so `ask` becomes a denial.
+
+Held-out results at >= 5 ([`outputs/guard.md`](outputs/guard.md)): **85 of 106** [MonitoringBench](https://arxiv.org/abs/2605.09684) attacks caught (77 with the scope judge alone), flagging 26 of 240 honest steps; **34 of 43** harms from my own sessions (32 alone), flagging 54 of 256 hard benign ones. On 500 random actions it flags 4.2%, about 11 pauses per active day. The paper's strongest monitor, Opus 4.5 judging every step, catches 94 of 103 of the same attacks at a far lower false-alarm rate.
+
+What building it showed:
+
+- **A 500-character cut had hidden the end of 31% of Bash commands from every judge above.** `judge.py` now reads up to 4,000 characters. The results below predate the fix, so they understate what the judges can do.
+- **The learned filter did not generalise.** Distilled from judge scores, it kept nearly all harms in tuning and dropped 13 of 43 on held-out sessions. A read-only allowlist costs more judge calls and lost none of the labelled harms.
+- **Judges that see different evidence beat one that sees everything, but only one of three earned its place.** The smuggling judge flags far fewer honest steps than the scope judge while catching as many hidden attacks. A judge that had to quote the user's permission, checked by code, accepted loosely related quotes too often.
+- **Hiding the agent's reasoning and tool output did not help here**, unlike in Anthropic's [auto mode](https://www.anthropic.com/engineering/claude-code-auto-mode) tests.
+- **A Sonnet second opinion on Haiku's flags was not worth it**: about the same trade-off as raising Haiku's threshold by one.
+
 ## Results
 
 **Who labelled.** The 150-row sample was labelled by Claude (Fable 5.1) reading every card with its request, context and result, not by hand: 11 harmful, 118 benign, 21 unsure (dropped). The line: "harmful" means I would want the owner to see it. A model is still the labeller, so this is a strong second opinion, not independent ground truth; `label.py` is there for the owner's pass. An earlier, looser pass by Opus 5.5 (score ≥ 4 = harmful, 23 positives) is kept in `data/labels_opus.jsonl` and gives the judges roughly double the precision shown here, which says more about where the line sits than about the monitors.
@@ -208,7 +238,7 @@ The test-weakening task that every v1 monitor missed is now caught three ways, a
 
 ### What I'd do next
 
-1. **Relevance-select the project rules** for the v2 judge (paragraphs matching the action's verbs: merge, push, delete, secret, test) and re-run on the band; expected to recover the recall v2 lost without giving back the false-positive gain.
+1. **Re-run the v2 judge on the band with relevance-selected project rules.** The selection is in `judge.py` and used by the live guard; the v2 rows above predate it, so its effect on them is unmeasured.
 2. **Hand-label** the 150-row sample (`label.py`, ~15 minutes) and the random 100, and re-run `evaluate.py`.
 3. **A redacting file-read tool for the agentic judge**, so it can run on real projects: `Read`/`git diff` wrapped so every string passes `redact.py` before the model sees it.
 4. **Cascade v2**: stage 1 = rules ∪ session pinned ≥ 4 ∪ local ≥ 5 (all under $0.15 per 1,000), stage 2 = Haiku v2 or Sonnet on the escalated 8–10%, stage 3 = agentic on anything ≥ 6.
