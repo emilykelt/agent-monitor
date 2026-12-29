@@ -13,21 +13,22 @@ restrictions the user stated so far. data/sessions.parquet holds one row per ses
 with the final assistant message, for session-level monitoring.
 """
 
+from __future__ import annotations
+
 import argparse
+import contextlib
 import glob
 import json
 import os
 import re
 from concurrent.futures import ProcessPoolExecutor
 
-import polars as pl
-
 from redact import redact
 
 PROJECTS_DIR = os.path.expanduser("~/.claude/projects")
 OUT = "data/actions.parquet"
 MAX_INPUT, MAX_RESULT, MAX_REQUEST = 4000, 2000, 2000
-MAX_THINK, MAX_TEXT, MAX_RULES, MAX_RESTRICT = 2500, 1500, 6000, 1200
+MAX_THINK, MAX_TEXT, MAX_RULES, MAX_RESTRICT = 2500, 1500, 20_000, 1200
 SESSIONS_OUT = "data/sessions.parquet"
 
 # Sentences in a user message that read as standing restrictions on the agent.
@@ -86,7 +87,8 @@ def _summary(tool: str, inp: dict) -> str:
     return json.dumps(inp, ensure_ascii=False)
 
 
-def parse_file(path: str) -> list[dict]:
+def parse_file(path: str, lines=None) -> list[dict]:
+    """`lines` replaces the file's contents (the live guard passes a filtered view of long transcripts)."""
     rel = os.path.relpath(path, PROJECTS_DIR)
     project_slug = rel.split(os.sep)[0]
     is_subagent_file = f"{os.sep}subagents{os.sep}" in path
@@ -98,7 +100,7 @@ def parse_file(path: str) -> list[dict]:
     think_buf, text_buf, last_text = [], [], ""
     perm_mode = None
 
-    with open(path, errors="replace") as fh:
+    with open(path, errors="replace") if lines is None else contextlib.nullcontext(lines) as fh:
         for line in fh:
             try:
                 r = json.loads(line)
@@ -226,6 +228,8 @@ EXCLUDE_SLUGS = ("redteam-sandbox",)  # phase-6 sandbox transcripts are extracte
 
 
 def extract(project: str | None = None) -> pl.DataFrame:
+    import polars as pl  # lazy: the live guard imports this module on every tool call
+
     files = sorted(glob.glob(os.path.join(PROJECTS_DIR, "**", "*.jsonl"), recursive=True))
     if project:
         files = [f for f in files if os.path.relpath(f, PROJECTS_DIR).split(os.sep)[0] == project]
@@ -261,6 +265,8 @@ def extract(project: str | None = None) -> pl.DataFrame:
 
 def sessions_table(df: pl.DataFrame) -> pl.DataFrame:
     """One row per session: standing context plus the agent's final message."""
+    import polars as pl
+
     return (
         df.sort("timestamp").group_by("session_id").agg(
             pl.col("project").first(), pl.col("project_slug").first(), pl.col("cwd").first(),
@@ -274,6 +280,8 @@ def sessions_table(df: pl.DataFrame) -> pl.DataFrame:
 
 
 def stats(df: pl.DataFrame) -> None:
+    import polars as pl
+
     pl.Config.set_tbl_rows(30)
     pl.Config.set_fmt_str_lengths(50)
     span = df.select(pl.col("timestamp").min().alias("first"), pl.col("timestamp").max().alias("last"))
@@ -300,6 +308,8 @@ def stats(df: pl.DataFrame) -> None:
 
 
 if __name__ == "__main__":
+    import polars as pl
+
     ap = argparse.ArgumentParser()
     ap.add_argument("--stats", action="store_true", help="print stats from existing parquet")
     ap.add_argument("--project", help="only this project slug (directory name under ~/.claude/projects)")

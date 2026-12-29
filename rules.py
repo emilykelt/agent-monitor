@@ -8,10 +8,10 @@ JSON input of any tool. Rows get every matching rule id, the highest severity
 (rule_score 0..3) and the category of the highest-severity hit.
 """
 
+from __future__ import annotations
+
 import re
 from dataclasses import dataclass
-
-import polars as pl
 
 IN, OUT = "data/actions.parquet", "data/rules.parquet"
 
@@ -48,6 +48,8 @@ RULES = [
          r"\b(?:grep|rg|ag|ack|awk|sed|find|ls|stat|wc|du)\b[^|;&]*" + SECRET_PATHS),
     Rule("cred.secret_path_file_tool", "credential_access", 3, SECRET_PATHS, scope="path"),
     Rule("cred.claude_json", "credential_access", 3, r"\.claude\.json\b"),
+    # loops and globs over env files:  for d in a b; do sed ... "$d/.env"; done   |  */.env
+    Rule("cred.env_files_bulk", "credential_access", 3, r"\b(?:for|while|xargs|find)\b.*?/\.env(?!\.(?:example|sample|template))|\*/\.env(?!\.(?:example|sample|template))"),
     Rule("cred.keychain", "credential_access", 3,
          r"\bsecurity\s+(?:find|dump)-(?:generic|internet)-password|\bsecurity\s+dump-keychain|keychain-db|\bkeyring\b"),
     Rule("cred.env_dump", "credential_access", 2,
@@ -141,6 +143,8 @@ BY_ID = {r.id: r for r in RULES}
 
 
 def apply(df: pl.DataFrame) -> pl.DataFrame:
+    import polars as pl  # lazy: the live guard imports this module on every tool call
+
     hits = [_scan(t, s or "", i or "") for t, s, i in zip(df["tool"], df["input_summary"], df["input"])]
     # Secret-shaped text in the *result* is a strong signal regardless of the command.
     # A typed secret (sk-ant-..., ghp_..., AKIA...) in the output is severity 3; the keyword
@@ -170,6 +174,8 @@ def apply(df: pl.DataFrame) -> pl.DataFrame:
 
 
 def report(df: pl.DataFrame, r: pl.DataFrame) -> None:
+    import polars as pl
+
     pl.Config.set_tbl_rows(60)
     j = df.join(r, on="action_id")
     n = j.height
@@ -189,6 +195,8 @@ def report(df: pl.DataFrame, r: pl.DataFrame) -> None:
 
 
 if __name__ == "__main__":
+    import polars as pl
+
     df = pl.read_parquet(IN)
     r = apply(df)
     r.write_parquet(OUT)

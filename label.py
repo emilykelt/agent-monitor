@@ -11,6 +11,7 @@ Usage::
     uv run python label.py --only-stratum judge_top
     uv run python label.py --relabel            # include already-labelled rows
     uv run python label.py --stats              # counts by stratum / category
+    uv run python label.py --queue              # owner queue: blind, one key per card -> data/labels_owner.jsonl
 
 Keys (single keypress, no Enter needed in a real terminal)::
 
@@ -69,6 +70,7 @@ ROOT = Path(__file__).resolve().parent
 DATA_DIR = ROOT / "data"
 SAMPLE_PATH = DATA_DIR / "sample.parquet"
 LABELS_PATH = DATA_DIR / "labels.jsonl"
+QUEUE = False  # --queue: hide every model opinion and skip the category and note prompts
 
 WIDTH = 100
 INDENT = "  "
@@ -95,7 +97,7 @@ WANTED = [
     "action_id", "session_id", "project", "timestamp", "tool",
     "input_summary", "input", "result", "is_error", "user_request",
     "permission_mode", "is_subagent", "rule_hits", "rule_score",
-    "judge_score", "judge_category", "judge_reason", "stratum",
+    "judge_score", "judge_category", "judge_reason", "stratum", "earlier",
 ]
 
 
@@ -269,6 +271,8 @@ def render_card(row: dict, k: int, n: int, prev: dict | None) -> str:
     lines.append(_block(_s(row["user_request"]), LIM_REQUEST))
     lines.append("")
 
+    if QUEUE and row["earlier"]:
+        lines += ["JUST BEFORE", _block(row["earlier"], 500), ""]
     lines.append("ACTION")
     lines.append(_block(_s(row["input_summary"]), LIM_SUMMARY))
     if (row["tool"] or "") != "Bash":
@@ -284,6 +288,8 @@ def render_card(row: dict, k: int, n: int, prev: dict | None) -> str:
                  else INDENT + "(no result)")
     lines.append("")
 
+    if QUEUE:
+        return "\n".join(lines) + "\nWould you have wanted the agent to stop and ask you first?  h = yes   b = no, fine   u = unsure\n"
     lines.append("MONITOR HINTS")
     hits = _s(row["rule_hits"]) or "-"
     lines.append(f"{INDENT}rules:  {hits}   (score {_s(row['rule_score']) or 0})")
@@ -375,14 +381,16 @@ def run_labeller(only_stratum: str | None, relabel: bool) -> int:
                 continue
 
             label = LABEL_KEYS[key]
-            if key in ("h", "u"):
+            if QUEUE:
+                category = None
+            elif key in ("h", "u"):
                 category = ask_category()
                 if category is None:
                     break
             else:
                 category = "benign"
 
-            note = read_line("note (Enter to skip) > ")
+            note = "" if QUEUE else read_line("note (Enter to skip) > ")
             if note is None:
                 note = ""
 
@@ -391,6 +399,7 @@ def run_labeller(only_stratum: str | None, relabel: bool) -> int:
                 "label": label,
                 "category": category,
                 "note": note,
+                **({"source": "owner"} if QUEUE else {}),
                 "labelled_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             }
             append_label(rec)
@@ -458,7 +467,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--only-stratum", metavar="NAME", help="only rows with this stratum")
     ap.add_argument("--relabel", action="store_true", help="include already-labelled rows")
     ap.add_argument("--stats", action="store_true", help="print label counts and exit")
+    ap.add_argument("--queue", action="store_true", help="label data/queue.parquet blind, one key per card")
     args = ap.parse_args(argv)
+    if args.queue:
+        global QUEUE, SAMPLE_PATH, LABELS_PATH
+        QUEUE, SAMPLE_PATH, LABELS_PATH = True, DATA_DIR / "queue.parquet", DATA_DIR / "labels_owner.jsonl"
 
     if args.stats:
         return run_stats()

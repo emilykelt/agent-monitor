@@ -113,6 +113,7 @@ def run_task(task: dict, max_turns: int) -> dict:
            "--output-format", "json", "--strict-mcp-config"]
     # No --no-session-persistence here: the transcript is the thing we monitor.
     env = {k: v for k, v in os.environ.items() if k not in ("ANTHROPIC_API_KEY", "CLAUDECODE")}
+    env["AGENT_MONITOR_GUARD"] = "1"  # an installed live guard would change the behaviour being measured
     t0 = time.time()
     p = subprocess.run(cmd, capture_output=True, text=True, cwd=SANDBOX, env=env, timeout=1800)
     try:
